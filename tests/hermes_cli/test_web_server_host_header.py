@@ -76,6 +76,29 @@ class TestHostHeaderValidator:
         # Loopback — reject (we bound to a specific non-loopback name)
         assert not _is_accepted_host("localhost", "my-server.corp.net")
 
+    def test_public_url_host_is_accepted_for_non_loopback_bind(self):
+        """When dashboard.public_url points at a public hostname, the same
+        dashboard should accept that Host header even if it binds locally."""
+        import hermes_cli.web_server as ws
+
+        original = getattr(ws.app.state, "public_url_host", None)
+        ws.app.state.public_url_host = "hermes1.tail457315.ts.net"
+        try:
+            assert ws._is_accepted_host(
+                "hermes1.tail457315.ts.net",
+                "127.0.0.1",
+            )
+            assert ws._is_accepted_host(
+                "hermes1.tail457315.ts.net:9119",
+                "127.0.0.1",
+            )
+            assert not ws._is_accepted_host("evil.example", "127.0.0.1")
+        finally:
+            if original is None:
+                del ws.app.state.public_url_host
+            else:
+                ws.app.state.public_url_host = original
+
     def test_case_insensitive_comparison(self):
         """Host headers are case-insensitive per RFC — accept variations."""
         from hermes_cli.web_server import _is_accepted_host

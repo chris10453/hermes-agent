@@ -452,13 +452,38 @@ def _is_accepted_host(host_header: str, bound_host: str) -> bool:
     if bound_host in {"0.0.0.0", "::"}:
         return True
 
-    # Loopback bind: accept the loopback names
+    # Loopback bind: accept the loopback names, plus the configured
+    # public_url host if the dashboard is being reached through a tunnel.
     bound_lc = bound_host.lower()
+    public_url_host = getattr(app.state, "public_url_host", None)
     if bound_lc in _LOOPBACK_HOST_VALUES:
-        return host_only in _LOOPBACK_HOST_VALUES
+        return host_only in _LOOPBACK_HOST_VALUES or (
+            public_url_host is not None and host_only == public_url_host
+        )
 
-    # Explicit non-loopback bind: require exact host match
-    return host_only == bound_lc
+    # Explicit non-loopback bind: require exact host match, or the
+    # configured public_url host if the dashboard is advertised under a
+    # different external hostname.
+    if host_only == bound_lc:
+        return True
+    if public_url_host and host_only == public_url_host:
+        return True
+
+    # Fallback for direct helper tests or older call paths: read config.yaml.
+    try:
+        config_path = os.path.expanduser("~/.hermes/config.yaml")
+        with open(config_path) as f:
+            config = yaml.safe_load(f)
+        public_url = config.get("dashboard", {}).get("public_url")
+        if public_url:
+            from urllib.parse import urlparse
+            parsed = urlparse(public_url)
+            public_host = parsed.hostname
+            if public_host and host_only == public_host.lower():
+                return True
+    except Exception:
+        pass
+    return False
 
 
 @app.middleware("http")
@@ -17956,6 +17981,24 @@ def start_server(
     # Record the bound host so host_header_middleware can validate incoming
     # Host headers against it. Defends against DNS rebinding (GHSA-ppp5-vxwm-4cf7).
     app.state.bound_host = host
+
+    # Also store the public URL hostname for host-header validation. When
+    # dashboard.public_url is set, requests can use that hostname even if the
+    # server is bound to localhost.
+    from hermes_cli.dashboard_auth.prefix import resolve_public_url
+    from urllib.parse import urlparse
+
+    public_url = resolve_public_url()
+    public_url_host = None
+    if public_url:
+        try:
+            parsed = urlparse(public_url)
+            public_url_host = parsed.hostname
+            if public_url_host:
+                public_url_host = public_url_host.lower()
+        except Exception:
+            public_url_host = None
+    app.state.public_url_host = public_url_host
 
     # ── Start uvicorn with direct Server API ─────────────────────────
     # We use uvicorn.Server directly (not uvicorn.run) so we can split
